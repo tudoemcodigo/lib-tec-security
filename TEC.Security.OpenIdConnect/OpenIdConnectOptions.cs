@@ -155,9 +155,8 @@ public enum OpenIdConnectM2MAuthType
     ClientSecret = 0,
 
     /// <summary>
-    /// Reservado para a asserção JWT assinada (Private Key JWT, RFC 7523), que <b>não</b> está implementada: com este valor a
-    /// validação das opções impede a subida e o construtor do <see cref="OpenIdConnectAccessTokenProvider"/> lança
-    /// <see cref="NotSupportedException"/>.
+    /// Asserção JWT assinada com a chave privada do cliente (Private Key JWT, RFC 7523). Exige
+    /// <see cref="OpenIdConnectClientOptions.PrivateKeySecretName"/>; nenhum segredo trafega no pedido de token.
     /// </summary>
     PrivateKeyJwt = 1
 }
@@ -192,7 +191,13 @@ public sealed class OpenIdConnectClientOptions
     /// <summary>Nome do segredo do TEC.Vault contendo o client secret, lido a cada obtenção de token.</summary>
     public string? ClientSecretName { get; set; }
 
-    /// <summary>Não usado: reservado para <see cref="OpenIdConnectM2MAuthType.PrivateKeyJwt"/>, que não está implementado.</summary>
+    /// <summary>
+    /// Nome do segredo do TEC.Vault com a chave privada PEM (PKCS#8; RSA ou EC P-256) usada para assinar a asserção de
+    /// <see cref="OpenIdConnectM2MAuthType.PrivateKeyJwt"/>. Lido a cada obtenção de token. Obrigatório nesse tipo.
+    /// </summary>
+    public string? PrivateKeySecretName { get; set; }
+
+    /// <summary>Não usado: a chave de <see cref="OpenIdConnectM2MAuthType.PrivateKeyJwt"/> vem de <see cref="PrivateKeySecretName"/>.</summary>
     public string? CertificateName { get; set; }
 
     /// <summary>Opções de circuit breaker e resiliência nas chamadas ao IdP.</summary>

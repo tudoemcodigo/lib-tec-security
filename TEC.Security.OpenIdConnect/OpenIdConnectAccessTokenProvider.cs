@@ -1,8 +1,11 @@
 using System.Buffers;
 using System.Globalization;
 using System.Net.Http.Headers;
+using System.Security.Cryptography;
 using System.Text.Json;
 using Microsoft.Extensions.Logging;
+using Microsoft.IdentityModel.JsonWebTokens;
+using Microsoft.IdentityModel.Tokens;
 using TEC.Security.Abstractions;
 using TEC.Security.Resilience;
 using TEC.Security.Tokens;
@@ -11,7 +14,7 @@ using TEC.Vault.Abstractions;
 namespace TEC.Security.OpenIdConnect;
 
 /// <summary>
-/// Provedor agnóstico de tokens de serviço M2M via OAuth 2.0 Client Credentials (RFC 6749), autenticado por client secret.
+/// Provedor agnóstico de tokens de serviço M2M via OAuth 2.0 Client Credentials (RFC 6749), autenticado por client secret ou por asserção JWT assinada (Private Key JWT, RFC 7523).
 /// Herda de <see cref="CachingAccessTokenProvider"/> garantindo cache resiliente, mitigação de concorrência e redação segura de erros.
 /// </summary>
 /// <remarks>
@@ -38,6 +41,12 @@ public sealed class OpenIdConnectAccessTokenProvider : CachingAccessTokenProvide
     /// <summary>Maior <see cref="OpenIdConnectClientOptions.Timeout"/> aceito.</summary>
     internal static readonly TimeSpan MaxTimeout = TimeSpan.FromMinutes(5);
 
+    /// <summary>Tipo do <c>client_assertion</c> (RFC 7523 §2.2).</summary>
+    internal const string ClientAssertionType = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer";
+
+    /// <summary>Validade da asserção: curta, só para o pedido de token em curso.</summary>
+    internal static readonly TimeSpan ClientAssertionLifetime = TimeSpan.FromSeconds(60);
+
     private readonly HttpClient _httpClient;
     private readonly OpenIdConnectClientOptions _options;
     private readonly ISecretReader? _secretReader;
@@ -45,8 +54,7 @@ public sealed class OpenIdConnectAccessTokenProvider : CachingAccessTokenProvide
     private readonly string _tokenEndpoint;
 
     /// <summary>Cria o provedor de tokens M2M.</summary>
-    /// <exception cref="NotSupportedException"><see cref="OpenIdConnectM2MAuthType.PrivateKeyJwt"/>.</exception>
-    /// <exception cref="InvalidOperationException">Opções inválidas ou inseguras, ou <c>ClientSecretName</c> sem <paramref name="secretReader"/>.</exception>
+    /// <exception cref="InvalidOperationException">Opções inválidas ou inseguras, ou segredo/chave do cofre sem <paramref name="secretReader"/>.</exception>
     public OpenIdConnectAccessTokenProvider(
         HttpClient httpClient,
         OpenIdConnectClientOptions options,
@@ -65,8 +73,9 @@ public sealed class OpenIdConnectAccessTokenProvider : CachingAccessTokenProvide
         ArgumentNullException.ThrowIfNull(options);
 
         ValidateOptions(options);
-        if (string.IsNullOrEmpty(options.ClientSecret) && secretReader is null)
-            throw new InvalidOperationException("OpenIdConnectClientOptions: ClientSecretName informado, mas nenhum ISecretReader foi injetado.");
+        bool usesVault = options.AuthType == OpenIdConnectM2MAuthType.PrivateKeyJwt || string.IsNullOrEmpty(options.ClientSecret);
+        if (usesVault && secretReader is null)
+            throw new InvalidOperationException("OpenIdConnectClientOptions: o segredo ou a chave do cliente vêm do TEC.Vault, mas nenhum ISecretReader foi injetado.");
 
         _httpClient = httpClient;
         _options = options;
@@ -79,15 +88,12 @@ public sealed class OpenIdConnectAccessTokenProvider : CachingAccessTokenProvide
     public ValueTask<AccessToken> GetTokenAsync(IReadOnlyList<string> scopes) => GetTokenAsync(scopes, default);
 
     /// <summary>Confere as opções (as mesmas regras do construtor e do <c>ValidateOnStart</c>).</summary>
-    /// <exception cref="NotSupportedException"><see cref="OpenIdConnectM2MAuthType.PrivateKeyJwt"/>.</exception>
     /// <exception cref="InvalidOperationException">Opção ausente, fora do limite ou insegura.</exception>
     internal static void ValidateOptions(OpenIdConnectClientOptions options)
     {
         ArgumentNullException.ThrowIfNull(options);
 
-        if (options.AuthType == OpenIdConnectM2MAuthType.PrivateKeyJwt)
-            throw new NotSupportedException("OpenIdConnectClientOptions: PrivateKeyJwt (RFC 7523) não é suportado; use AuthType = ClientSecret.");
-        if (options.AuthType != OpenIdConnectM2MAuthType.ClientSecret)
+        if (options.AuthType is not (OpenIdConnectM2MAuthType.ClientSecret or OpenIdConnectM2MAuthType.PrivateKeyJwt))
             throw new InvalidOperationException("OpenIdConnectClientOptions: AuthType inválido.");
 
         if (string.IsNullOrWhiteSpace(options.ClientId))
@@ -109,8 +115,15 @@ public sealed class OpenIdConnectAccessTokenProvider : CachingAccessTokenProvide
         if (options.Timeout <= TimeSpan.Zero || options.Timeout > MaxTimeout)
             throw new InvalidOperationException("OpenIdConnectClientOptions: Timeout deve ser maior que zero e de no máximo 5 minutos.");
 
-        if (string.IsNullOrEmpty(options.ClientSecret) && string.IsNullOrEmpty(options.ClientSecretName))
+        if (options.AuthType == OpenIdConnectM2MAuthType.PrivateKeyJwt)
+        {
+            if (string.IsNullOrWhiteSpace(options.PrivateKeySecretName))
+                throw new InvalidOperationException("OpenIdConnectClientOptions: PrivateKeyJwt exige PrivateKeySecretName (chave privada no TEC.Vault).");
+        }
+        else if (string.IsNullOrEmpty(options.ClientSecret) && string.IsNullOrEmpty(options.ClientSecretName))
+        {
             throw new InvalidOperationException("OpenIdConnectClientOptions: informe ClientSecret ou ClientSecretName para autenticação M2M.");
+        }
 
         options.Resilience.Validate("OpenIdConnectClientOptions.Resilience");
     }
@@ -118,14 +131,22 @@ public sealed class OpenIdConnectAccessTokenProvider : CachingAccessTokenProvide
     /// <inheritdoc />
     protected override async ValueTask<AccessToken> AcquireTokenAsync(IReadOnlyList<string> scopes, CancellationToken cancellationToken)
     {
-        string secret = await ResolveClientSecretAsync(cancellationToken).ConfigureAwait(false);
-
         var parameters = new Dictionary<string, string>(StringComparer.Ordinal)
         {
             ["grant_type"] = "client_credentials",
-            ["client_id"] = _options.ClientId,
-            ["client_secret"] = secret
+            ["client_id"] = _options.ClientId
         };
+
+        if (_options.AuthType == OpenIdConnectM2MAuthType.PrivateKeyJwt)
+        {
+            // RFC 7523: a prova do cliente é uma asserção JWT assinada com a chave privada; nenhum segredo trafega
+            parameters["client_assertion_type"] = ClientAssertionType;
+            parameters["client_assertion"] = await CreateClientAssertionAsync(cancellationToken).ConfigureAwait(false);
+        }
+        else
+        {
+            parameters["client_secret"] = await ResolveClientSecretAsync(cancellationToken).ConfigureAwait(false);
+        }
 
         if (scopes.Count > 0)
         {
@@ -256,5 +277,77 @@ public sealed class OpenIdConnectAccessTokenProvider : CachingAccessTokenProvide
             throw new InvalidOperationException($"Segredo '{_options.ClientSecretName}' não encontrado no cofre TEC.Vault.");
 
         return secretResult.Value.Value;
+    }
+
+    private async Task<string> CreateClientAssertionAsync(CancellationToken cancellationToken)
+    {
+        // Lida a cada obtenção (acompanha a rotação da chave no cofre), como o client secret
+        var keyResult = await _secretReader!.GetSecretAsync(_options.PrivateKeySecretName!, cancellationToken: cancellationToken).ConfigureAwait(false);
+        if (!keyResult.IsSuccess || keyResult.Value is null || string.IsNullOrEmpty(keyResult.Value.Value))
+            throw new InvalidOperationException($"Chave '{_options.PrivateKeySecretName}' não encontrada no cofre TEC.Vault.");
+
+        return CreateClientAssertion(keyResult.Value.Value, _options.ClientId, _tokenEndpoint, _time.GetUtcNow(), Guid.NewGuid().ToString("N"));
+    }
+
+    /// <summary>Assina a asserção (RFC 7523 §3) com a chave PEM: RSA gera RS256, EC P-256 gera ES256. A chave é descartada ao final.</summary>
+    internal static string CreateClientAssertion(string privateKeyPem, string clientId, string audience, DateTimeOffset now, string jti)
+    {
+        SigningCredentials credentials = LoadSigningCredentials(privateKeyPem, out IDisposable keyOwner);
+        try
+        {
+            var descriptor = new SecurityTokenDescriptor
+            {
+                Issuer = clientId,
+                Audience = audience,
+                IssuedAt = now.UtcDateTime,
+                NotBefore = now.UtcDateTime,
+                Expires = now.Add(ClientAssertionLifetime).UtcDateTime,
+                SigningCredentials = credentials,
+                Claims = new Dictionary<string, object> { ["sub"] = clientId, ["jti"] = jti }
+            };
+            return new JsonWebTokenHandler().CreateToken(descriptor);
+        }
+        finally
+        {
+            keyOwner.Dispose();
+        }
+    }
+
+    private static SigningCredentials LoadSigningCredentials(string pem, out IDisposable keyOwner)
+    {
+        var rsa = RSA.Create();
+        try
+        {
+            rsa.ImportFromPem(pem);
+            keyOwner = rsa;
+            return new SigningCredentials(new RsaSecurityKey(rsa), SecurityAlgorithms.RsaSha256);
+        }
+        catch (Exception ex) when (ex is ArgumentException or CryptographicException)
+        {
+            // Não é PEM de RSA: tenta EC abaixo
+            rsa.Dispose();
+        }
+
+        var ecdsa = ECDsa.Create();
+        bool accepted = false;
+        try
+        {
+            ecdsa.ImportFromPem(pem);
+            // Só P-256: ES256 é o único algoritmo EC aceito, sem escolha do tipo de chave pelo cliente
+            if (ecdsa.ExportParameters(false).Curve.Oid?.Value != ECCurve.NamedCurves.nistP256.Oid?.Value)
+                throw new InvalidOperationException("Chave privada do cliente: a curva EC precisa ser P-256.");
+            keyOwner = ecdsa;
+            accepted = true;
+            return new SigningCredentials(new ECDsaSecurityKey(ecdsa), SecurityAlgorithms.EcdsaSha256);
+        }
+        catch (Exception ex) when (ex is ArgumentException or CryptographicException)
+        {
+            throw new InvalidOperationException("Chave privada do cliente inválida: informe RSA ou EC P-256 em PEM.");
+        }
+        finally
+        {
+            if (!accepted)
+                ecdsa.Dispose();
+        }
     }
 }

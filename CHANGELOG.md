@@ -2,6 +2,10 @@
 
 Todas as mudanças relevantes do **TEC.Security** são registradas aqui. O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e o projeto usa [Versionamento Semântico](https://semver.org/lang/pt-BR/). Os quatro pacotes saem sempre com a mesma versão.
 
+## [1.0.1] - 2026-12-05
+
+- **Adicionado**: `private_key_jwt` (RFC 7523) no `OpenIdConnectAccessTokenProvider`, com validação do PEM (chave inválida falha de forma controlada).
+
 ## [1.0.0] - 2026-12-05
 
 - **Versão**: primeira versão estável (1.0.0).
