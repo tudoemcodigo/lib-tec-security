@@ -52,9 +52,9 @@ public class SecurityIssueRegressionTests
         await Assert.That(provider).IsNotNull();
     }
 
-    // Issue #3: PrivateKeyJwt sem suporte lança NotSupportedException no construtor
+    // Issue #3: PrivateKeyJwt sem PrivateKeySecretName é recusado na subida (a chave é obrigatória)
     [Test]
-    public async Task Issue3_PrivateKeyJwt_Throws_NotSupportedException()
+    public async Task Issue3_PrivateKeyJwt_Without_KeyName_Is_Refused()
     {
         var options = new OpenIdConnectClientOptions
         {
@@ -64,7 +64,7 @@ public class SecurityIssueRegressionTests
         };
 
         using var http = new HttpClient();
-        Assert.Throws<NotSupportedException>(() => new OpenIdConnectAccessTokenProvider(http, options));
+        Assert.Throws<InvalidOperationException>(() => new OpenIdConnectAccessTokenProvider(http, options));
     }
 
     // Issue #4: Tenant por emissor funciona mesmo sem MultiTenant

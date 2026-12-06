@@ -149,6 +149,7 @@
       "tec.security.openidconnect": {
         "type": "Project",
         "dependencies": {
+          "Microsoft.IdentityModel.JsonWebTokens": "[8.19.2, )",
           "Polly.Core": "[8.9.1, )",
           "TEC.Core": "[1.0.0, )",
           "TEC.Security.AspNetCore": "[1.0.0, )",
