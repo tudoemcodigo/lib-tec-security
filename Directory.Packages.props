@@ -29,14 +29,14 @@
       Microsoft.IdentityModel.*: conjunto fixo na MESMA versão (a Microsoft só suporta os pacotes da família em versões
       iguais). O pinning transitivo (Tec.Build.props) aplica estas versões também às dependências indiretas.
     -->
-    <PackageVersion Include="Microsoft.IdentityModel.Abstractions" Version="8.19.2" />
-    <PackageVersion Include="Microsoft.IdentityModel.JsonWebTokens" Version="8.19.2" />
-    <PackageVersion Include="Microsoft.IdentityModel.Logging" Version="8.19.2" />
+    <PackageVersion Include="Microsoft.IdentityModel.Abstractions" Version="8.23.0" />
+    <PackageVersion Include="Microsoft.IdentityModel.JsonWebTokens" Version="8.23.0" />
+    <PackageVersion Include="Microsoft.IdentityModel.Logging" Version="8.23.0" />
     <PackageVersion Include="Microsoft.IdentityModel.Protocols" Version="8.19.2" />
     <PackageVersion Include="Microsoft.IdentityModel.Protocols.OpenIdConnect" Version="8.19.2" />
-    <PackageVersion Include="Microsoft.IdentityModel.Tokens" Version="8.19.2" />
+    <PackageVersion Include="Microsoft.IdentityModel.Tokens" Version="8.23.0" />
     <PackageVersion Include="System.IdentityModel.Tokens.Jwt" Version="8.19.2" />
-    <PackageVersion Include="TUnit" Version="1.83.0" />
+    <PackageVersion Include="TUnit" Version="1.87.12" />
   </ItemGroup>
 
   <!-- Pacotes do ASP.NET Core acompanham a versão do framework do alvo (net10.0 -> 10.0.x) -->
